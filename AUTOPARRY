@@ -1,0 +1,144 @@
+-- Blade Ball Auto Parry (optimised)
+local player = game.Players.LocalPlayer
+local UIS = game:GetService("UserInputService")
+local workspace = game:GetService("Workspace")
+
+local PARRY_KEY = Enum.KeyCode.F
+local DETECTION_RANGE = 25       -- max studs to start monitoring
+local MIN_APPROACH_SPEED = 3     -- ball must move at least this fast
+local TIME_TO_PARRY = 0.13       -- parry when ball is this many seconds away
+local PARRY_COOLDOWN = 0.3
+local SCAN_INTERVAL = 0.1        -- how often to check (balanced: fast but not laggy)
+
+-- UI setup
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "BladeParryGUI"
+screenGui.Parent = player:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 170, 0, 60)
+frame.Position = UDim2.new(0.5, -85, 0, 10)
+frame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+frame.BorderSizePixel = 0
+frame.Parent = screenGui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 6)
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 18)
+statusLabel.Position = UDim2.new(0, 10, 0, 5)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Status: Idle"
+statusLabel.TextColor3 = Color3.new(1,1,1)
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextSize = 12
+statusLabel.Parent = frame
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -20, 0, 24)
+toggleBtn.Position = UDim2.new(0, 10, 0, 28)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
+toggleBtn.Text = "ENABLE"
+toggleBtn.TextColor3 = Color3.new(1,1,1)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Parent = frame
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 4)
+
+local enabled = false
+local lastParry = 0
+
+-- Cache the ball once and update when it changes
+local ball = nil
+local function updateBall()
+    -- most common locations in Blade Ball
+    ball = workspace:FindFirstChild("Ball") or workspace:FindFirstChild("ball") or workspace:FindFirstChild("BladeBall")
+    if not ball then
+        for _, v in ipairs(workspace:GetChildren()) do
+            if v:IsA("BasePart") and (v.Name:lower():find("ball")) then
+                ball = v
+                break
+            end
+        end
+    end
+end
+updateBall()  -- initial search
+
+-- Handle ball removal / new ball
+workspace.ChildAdded:Connect(function(child)
+    if child:IsA("BasePart") and child.Name:lower():find("ball") then
+        ball = child
+    end
+end)
+workspace.ChildRemoved:Connect(function(child)
+    if child == ball then
+        ball = nil
+        updateBall()
+    end
+end)
+
+-- Alternative input method for some executors
+local function pressParry()
+    -- Try both methods
+    pcall(function() UIS.InputBegan:Fire(PARRY_KEY) task.wait(0.03) UIS.InputEnded:Fire(PARRY_KEY) end)
+    pcall(function() game:GetService("VirtualInputManager"):SendKeyEvent(true, PARRY_KEY, false, nil) task.wait(0.03) game:GetService("VirtualInputManager"):SendKeyEvent(false, PARRY_KEY, false, nil) end)
+    lastParry = tick()
+end
+
+-- Main check (lightweight)
+local function check()
+    if not enabled or not ball or not ball:IsA("BasePart") then return end
+
+    local character = player.Character
+    if not character then return end
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    local ballPos = ball.Position
+    local playerPos = root.Position
+    local distance = (ballPos - playerPos).Magnitude
+    if distance > DETECTION_RANGE then
+        statusLabel.Text = "Status: waiting for ball..."
+        return
+    end
+
+    local vel = ball.AssemblyLinearVelocity
+    if vel.Magnitude < MIN_APPROACH_SPEED then
+        statusLabel.Text = "Status: ball too slow"
+        return
+    end
+
+    local toPlayer = (playerPos - ballPos).Unit
+    local dot = vel.Unit:Dot(toPlayer)
+    if dot < 0.2 then  -- not moving toward player enough
+        statusLabel.Text = "Status: ball not heading to you"
+        return
+    end
+
+    -- Estimate impact time
+    local timeToHit = distance / vel.Magnitude
+    statusLabel.Text = "Status: approaching ("..math.floor(timeToHit*100)/100.."s)"
+    if timeToHit < TIME_TO_PARRY and tick() - lastParry > PARRY_COOLDOWN then
+        pressParry()
+        statusLabel.Text = "Status: PARRY!"
+    end
+end
+
+-- Toggle
+toggleBtn.MouseButton1Click:Connect(function()
+    enabled = not enabled
+    if enabled then
+        toggleBtn.Text = "DISABLE"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(60, 255, 60)
+    else
+        toggleBtn.Text = "ENABLE"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
+        statusLabel.Text = "Status: Idle"
+    end
+end)
+
+-- Clean loop
+task.spawn(function()
+    while task.wait(SCAN_INTERVAL) do
+        check()
+    end
+end)
